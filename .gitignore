@@ -73,6 +73,7 @@ qrc_*.cpp
 .project
 # Ignore vscode project files
 .vscode
+.vs/
 # Ignore QtCreator project files
 .qtcreator
 # Ignore Git attributes
