@@ -25,6 +25,7 @@ VARYING mediump vec2 texc; //texture coord
 VARYING highp vec3 P; //original vertex pos in model space
 
 const highp float PI = 3.14159265;
+const highp float M_PI=3.1415926535897932384626433832795;
 
 uniform sampler2D tex;
 uniform mediump vec2 poleLat; //latitudes of pole caps, in terms of texture coordinate. x>0...north, y<1...south. 
@@ -36,6 +37,10 @@ uniform bool hasAtmosphere;
 uniform bool hasNormalMap;
 uniform bool hasHorizonMap;
 uniform bool texCoordsFromFragment;
+uniform mediump float texWest;
+uniform mediump float texEast;
+uniform mediump float texSouth;
+uniform mediump float texNorth;
 
 uniform int shadowCount;
 uniform highp mat4 shadowData;
@@ -77,8 +82,6 @@ uniform highp vec3 lightDirection;
 #else
     VARYING mediump vec3 normalVS; //pre-calculated normals or spherical normals in model space
 #endif
-
-const highp float M_PI=3.1415926535897932384626433832795;
 
 #ifdef SHADOWMAP
 uniform highp vec2 poissonDisk[64];
@@ -302,7 +305,12 @@ void main()
     mediump vec2 texDx = vec2(0), texDy = vec2(0);
     if(texCoordsFromFragment)
     {
-        moonTexCoord = vec2(atan(normalZ.x, -normalZ.y)/(2.*PI)+0.5, asin(normalize(normalZ).z)/PI+0.5);
+        // uv mapping configurable to support texture tiling schemes
+        mediump float x = 360./(texEast-texWest)  * atan(normalZ.x, -normalZ.y)/(2.0*M_PI)+0.5+(texEast+texWest)/2./(texEast-texWest);
+        mediump float y = 180./(texNorth-texSouth) * asin(normalize(normalZ).z)/M_PI      +0.5+(texNorth+texSouth)/2./(texNorth-texSouth);
+        if (x >= 1.) x -= 1.; if (x < 0.) x += 1.;     // tiled textures use edge clamping, so wrap tex coords
+        if (y >= 1.) y -= 1.; if (y < 0.) y += 1.;
+        moonTexCoord = vec2(x,y);
 
 #ifdef textureGrad_SUPPORTED
         // The usual automatic computation of derivatives of texture coordinates
@@ -330,6 +338,11 @@ void main()
         normal = sampleTexDxDy(normalMap, moonTexCoord, texDx, texDy).rgb-vec3(0.5);
     else
         normal = vec3(0,0,1);
+
+    // MMtodo: completely ignore the z component, calculate it from x and y. This way
+    // VRAM use for the normal tex can be cut in half and the on-disk normal texture can be 
+    // jpeg compressed with very little artifacts. Saving a ton of distribution & on-disk size,
+    // as normals are the single most important thing for lunar resolution.
 
     normal = normalize(normalX*normal.x+normalY*normal.y+normalZ*normal.z);
     // normal now contains the real surface normal taking normal map into account

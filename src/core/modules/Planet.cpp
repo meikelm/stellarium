@@ -4000,6 +4000,10 @@ void Planet::PlanetShaderVars::initLocations(QOpenGLShaderProgram* p)
 	GL(eclipsePush = p->uniformLocation("eclipsePush"));
 	GL(normalMap = p->uniformLocation("normalMap"));
 	GL(horizonMap = p->uniformLocation("horizonMap"));
+	GL(texWest = p->uniformLocation("texWest"));
+	GL(texEast = p->uniformLocation("texEast"));
+	GL(texSouth = p->uniformLocation("texSouth"));
+	GL(texNorth = p->uniformLocation("texNorth"));
 
 	// Rings-specific variables
 	GL(isRing = p->uniformLocation("isRing"));
@@ -4430,6 +4434,77 @@ void Planet::deinitFBO()
 	shadowInitialized = false;
 }
 
+void copySortIdx(Moon3DModel& model, uint16_t* const vertData, uint32_t* const idxData, size_t idxCount)
+{
+	// bucket indices by location w.r.t. texture tiles, so only the part of the moon covered by a given texture/tile 
+	// can be rendered, if desired
+
+	std::vector<int> idxBuckets[MOON_TOTAL_TILES];
+	QVector<int> perimeter;
+	QVector<int> farside; // Allows to not even draw the far side at all. GPUs cull fast, but come free  here
+
+	constexpr double vTypeMax = std::numeric_limits<uint16_t>::max();
+
+	const auto triCount = idxCount / 3;
+	for (int tri = 0; tri < triCount; tri++)
+	{
+		auto vert1 = idxData[3 * tri];
+		auto vert2 = idxData[3 * tri + 1];
+		auto vert3 = idxData[3 * tri + 2];
+		int ctrT = (int) vertData[3 * vert1 + 1] + vertData[3 * vert2 + 1] + vertData[3 * vert3 + 1];
+		int ctrP = (int) vertData[3 * vert1 + 2] + vertData[3 * vert2 + 2] + vertData[3 * vert3 + 2];
+		float ctrLat = 180.0 * ctrT / 3.0 / vTypeMax - 90.0;
+		float ctrLon = 360.0 * ctrP / 3.0 / vTypeMax - 90.0;    // match vertex vs. uv tex coord relation in fragment shader ...
+		if (ctrLon > 180.0) ctrLon -=180.0;
+
+		bool sortedToBucket = false;
+		if (ctrLon > model.tileBdyWE[0] && ctrLat < model.tileBdyNS[0])
+		{
+			for (int y = 0; y < MOON_MAX_TILES; y++)
+				if (!sortedToBucket && ctrLat > model.tileBdyNS[y + 1])
+					for (int x = 0; x < MOON_MAX_TILES; x++)
+						if (ctrLon < model.tileBdyWE[x + 1])
+						{
+							int t = x + y * MOON_MAX_TILES; // MMtodo when expanding to higher ZL maintain tile ordering scheme
+							idxBuckets[t].push_back(
+								vert1); // that keeps indices for lower ZL tiles in subsequent locations like
+							idxBuckets[t].push_back(vert2); //      0  1   4  5
+							idxBuckets[t].push_back(vert3); //      2  3   6  7
+							sortedToBucket = true;          //      8  9  12 13
+							break;                          //     10 11  14 15
+						} // so a lower ZL tile (e.g. tiles 4-7) can be rendered a single draw call
+		}
+		if (!sortedToBucket)
+		{
+			if (ctrLat > 80.0 || ctrLat < -80.0 || ctrLon > -100.0 || ctrLon < 100.0)
+			{
+				perimeter.push_back(vert1);
+				perimeter.push_back(vert2);
+				perimeter.push_back(vert3);
+			}
+			else
+			{
+				farside.push_back(vert1);
+				farside.push_back(vert2);
+				farside.push_back(vert3);
+			}
+		}
+	}
+
+	model.indexArr.clear();
+	for (int i = 0; i < MOON_TOTAL_TILES; i++)
+	{
+		for (auto n : idxBuckets[i])
+			model.indexArr.push_back(n);
+		model.lastIdxEachTile.push_back(model.indexArr.size());
+	}
+	for (auto n : perimeter)
+		model.indexArr.push_back(n);
+	model.lastIdxFrontside = model.indexArr.size();
+	for (auto n : farside)
+		model.indexArr.push_back(n);
+}
+
 void Planet::draw3dModel(StelCore* core, StelProjector::ModelViewTranformP transfo, float screenRd, double solarEclipseFactor, bool drawOnlyRing)
 {
 	// This is the main method drawing a planet 3d model
@@ -4724,6 +4799,7 @@ bool sMoon(Moon3DModel& model, const double equatorialRadius, const double oneMi
 	Q_UNUSED(oneMinusOblateness)
 	try
 	{
+		// MMtodo: make new model that has triangles aligned with texture tile boundaries
 		const auto path = StelFileMgr::findFile("models/moon-vertices-indices.bin", StelFileMgr::File);
 		if(path.isEmpty())
 			throw std::runtime_error("cannot find the model file");
@@ -4748,6 +4824,7 @@ bool sMoon(Moon3DModel& model, const double equatorialRadius, const double oneMi
 		pos += sizeof rMin;
 		std::memcpy(&rMax, data.data() + pos, sizeof rMax);
 		pos += sizeof rMax;
+		auto vertdata_pos = pos;
 
 		model.vertexArr.resize(3 * vertexCount);
 		using VType = uint16_t;
@@ -4772,8 +4849,9 @@ bool sMoon(Moon3DModel& model, const double equatorialRadius, const double oneMi
 		const qint64 indSize = model.indexArr.size()*sizeof model.indexArr[0];
 		if(data.size() < pos + indSize)
 			throw std::runtime_error("cannot read indices");
-		std::memcpy(model.indexArr.data(), data.data() + pos, indSize);
-		pos += indSize;
+
+		//std::memcpy(model.indexArr.data(), data.data() + pos, indSize);
+		copySortIdx(model, (uint16_t*) (data.data() + vertdata_pos), (uint32_t*) (data.data() + pos), indexCount);
 
 		qDebug() << "The Moon: read" << model.vertexArr.size()/3
 		         << "vertices and" << model.indexArr.size() << "indices";
@@ -4794,7 +4872,6 @@ struct Ring3DModel
 	QVector<float> texCoordArr;
 	QVector<unsigned short> indiceArr;
 };
-
 
 void sRing(Ring3DModel* model, const float rMin, const float rMax, unsigned short int slices, const unsigned short int stacks)
 {
@@ -5029,9 +5106,15 @@ float Planet::computeEclipsePush() const
 	return push;
 }
 
-bool Planet::drawMoon(const StelPainterLight& light, StelPainter& painter)
+bool Planet::drawMoon(const StelPainterLight& light, StelPainter& painter, const float screenRd)
 {
 	if(shaderError) return false;
+	if (screenRd < 100.0) return false;        // avoids loading all this 3D stuff until zoomed in some
+//	qDebug() << "screenRd" << screenRd;
+
+	if (!horizonMap || !horizonMap->canBind()) return false;
+	if (!normalMap || !normalMap->canBind()) return false;
+	if (!texMap || !texMap->canBind()) return false;
 
 	if(model.indexArr.isEmpty() && !model.attemptedToLoad)
 	{
@@ -5039,17 +5122,38 @@ bool Planet::drawMoon(const StelPainterLight& light, StelPainter& painter)
 		if(!sMoon(model, equatorialRadius, oneMinusOblateness))
 			return false;
 	}
+	if(screenRd > 500.0 && !model.attemptedToLoadTiles)
+	{
+		model.attemptedToLoadTiles = true;
+		auto& texMan = StelApp::getInstance().getTextureManager();
+		int texLoadOK = 0;
+		for (int i = 0; i < MOON_TOTAL_TILES; i++)
+		{
+			// MMtodo: use proper TMS naming scheme, use lazy loading
+			// MMtodo: figure out why GL_CLAMP_TO_EDGE won't work - look at fragment shader texCord generation
+ 			QString texPath = "textures/moon_tiles/tile" + QString::number(i);
+			QString albedoMapFile = StelFileMgr::findFile(texPath+"alb.jpg", StelFileMgr::File);
+			if (!albedoMapFile.isEmpty())
+				if(model.tiledAlbedos[i] = texMan.createTextureThread(albedoMapFile, StelTexture::Params().setWrapMode(GL_CLAMP_TO_EDGE), false))
+					texLoadOK++;
+			// MMtodo: support loading tiles with only albedo - most imagery has baked in shadows
+			QString normalMapFile = StelFileMgr::findFile(texPath + "nml.png", StelFileMgr::File);
+			if (!normalMapFile.isEmpty())
+				if (model.tiledNormals[i] = texMan.createTextureThread(normalMapFile, StelTexture::Params().setWrapMode(GL_CLAMP_TO_EDGE).useLinearSRGB(), false))
+					texLoadOK++;
+			QString horizonMapFile = StelFileMgr::findFile(texPath+"hor.png", StelFileMgr::File);
+			if (!horizonMapFile.isEmpty())
+				if(model.tiledHorizons[i] = texMan.createTextureThread(horizonMapFile, StelTexture::Params().setWrapMode(GL_CLAMP_TO_EDGE).useLinearSRGB(), false))
+			texLoadOK++;
+		}
+		qDebug() << "Loaded" << texLoadOK << "of" << 3*MOON_TOTAL_TILES << "tiled moon textures";
+	}
 	if(model.vertexArr.isEmpty()) return false;
 
 	constexpr int colorTexUnit = 0;
 	constexpr int normalTexUnit = 2;
 	constexpr int earthShadowTexUnit = 3;
 	constexpr int horizonTexUnit = 4;
-
-	// For lazy loading, return if texture is not yet loaded
-	if (horizonMap && !horizonMap->bind(horizonTexUnit)) return false;
-	if (normalMap && !normalMap->bind(normalTexUnit)) return false;
-	if (texMap && !texMap->bind(colorTexUnit)) return false;
 
 	const auto projector = painter.getProjector();
 	if(!moonShaderProgram || !prevProjector || !projector->isSameProjection(*prevProjector))
@@ -5160,7 +5264,69 @@ bool Planet::drawMoon(const StelPainterLight& light, StelPainter& painter)
 	gl->glClear(GL_DEPTH_BUFFER_BIT);
 
 	bindMoonVAO();
-	GL(gl->glDrawElements(GL_TRIANGLES, model.indexArr.size(), GL_UNSIGNED_INT, reinterpret_cast<void*>(indicesOffset)));
+
+	QVector<int> skippedTiles;
+#if 0
+	// cycle through tile structure at ZL0 and finally show high ZL tiles, if loaded
+	int i = time(NULL) % (MOON_TOTAL_TILES+3);
+	if (i < MOON_TOTAL_TILES+1)
+		for(int t = 0; t < std::min(i,MOON_TOTAL_TILES); skippedTiles.push_back(t++));
+	else
+#elif 0
+	// blink ZL0 / ZLmax
+	if (time(NULL) % 2)
+		for (int t = 0; t < MOON_TOTAL_TILES; skippedTiles.push_back(t++));
+	else
+#endif
+	if(screenRd > 500.0)
+		for (int y = 0; y < MOON_MAX_TILES; y++)
+			for (int x = 0; x < MOON_MAX_TILES; x++)
+			{
+				int i = x + y * MOON_MAX_TILES;
+				if (!model.tiledHorizons[i] || !model.tiledHorizons[i]->bind(horizonTexUnit))
+				{
+					skippedTiles.push_back(i); continue;
+				}
+				if (!model.tiledNormals[i] || !model.tiledNormals[i]->bind(normalTexUnit))
+				{
+					skippedTiles.push_back(i); continue;
+				}
+				if (!model.tiledAlbedos[i] || !model.tiledAlbedos[i]->bind(colorTexUnit))
+				{
+					skippedTiles.push_back(i); continue;
+				}
+				GL(moonShaderProgram->setUniformValue(moonShaderVars.texWest, GLfloat(model.tileBdyWE[x])));
+				GL(moonShaderProgram->setUniformValue(moonShaderVars.texEast, GLfloat(model.tileBdyWE[x+1])));
+				GL(moonShaderProgram->setUniformValue(moonShaderVars.texNorth, GLfloat(model.tileBdyNS[y])));
+				GL(moonShaderProgram->setUniformValue(moonShaderVars.texSouth, GLfloat(model.tileBdyNS[y+1])));
+
+				auto first_idx = i>0 ? model.lastIdxEachTile[i-1] : 0;
+				auto last_idx = model.lastIdxEachTile[i];
+				GL(gl->glDrawElements(GL_TRIANGLES, last_idx - first_idx, GL_UNSIGNED_INT, (void*) (indicesOffset + 4*first_idx)));
+			}
+	horizonMap->bind(horizonTexUnit);
+	normalMap->bind(normalTexUnit);
+	texMap->bind(colorTexUnit);
+	GL(moonShaderProgram->setUniformValue(moonShaderVars.texWest, GLfloat(-180)));
+	GL(moonShaderProgram->setUniformValue(moonShaderVars.texEast, GLfloat(180)));
+	GL(moonShaderProgram->setUniformValue(moonShaderVars.texNorth, GLfloat(90)));
+	GL(moonShaderProgram->setUniformValue(moonShaderVars.texSouth, GLfloat(-90)));
+
+	if (screenRd > 500.0)
+	{
+		for (auto i : skippedTiles)  // render whats missing at ZL0 resolution
+		{
+			auto first_idx = i>0 ? model.lastIdxEachTile[i -1] : 0;
+			auto last_idx = model.lastIdxEachTile[i];
+			GL(gl->glDrawElements(GL_TRIANGLES, last_idx - first_idx, GL_UNSIGNED_INT, (void*)(indicesOffset + 4*first_idx)));
+		}
+		// plus everything not covered by ZL>0 tiles at all, but not backside
+		auto first_idx = model.lastIdxEachTile.size() > 0 ? model.lastIdxEachTile.back() : 0;
+		GL(gl->glDrawElements(GL_TRIANGLES, model.lastIdxFrontside - first_idx, GL_UNSIGNED_INT, (void*) (indicesOffset + 4*first_idx)));
+	}
+	else
+		GL(gl->glDrawElements(GL_TRIANGLES, model.indexArr.size(), GL_UNSIGNED_INT, (void*) indicesOffset));
+
 	releaseMoonVAO();
 
 	GL(moonShaderProgram->release());
@@ -5234,6 +5400,10 @@ void Planet::drawSphere(const StelPainterLight& light, StelPainter* painter, flo
 	{
 		shader = sphereMoonShaderProgram;
 		shaderVars = &sphereMoonShaderVars;
+		// MMtodo: would need to do prepIdxForTiling(model), but
+		// - no moon model here, just a generic Planet one
+		// - the sorting is a bit slow to do on a per frame base as this (strangely) appears to run
+		// So for now, tiled textures only with 3D model
 	}
 	//check if shaders are loaded
 	if(!shader)
@@ -5284,6 +5454,10 @@ void Planet::drawSphere(const StelPainterLight& light, StelPainter* painter, flo
 			GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.earthShadow, 3));
 			const auto push = computeEclipsePush();
 			GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.eclipsePush, push)); // constant for now...
+			GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.texWest, GLfloat(-180)));
+			GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.texEast, GLfloat(180)));
+			GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.texSouth, GLfloat(-90)));
+			GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.texNorth, GLfloat(90)));
 		}
 		GL(horizonMap->bind(4));
 		GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.horizonMap, 4));
@@ -5521,6 +5695,8 @@ void Planet::drawSurvey(const StelPainterLight& light, StelCore* core, StelPaint
 			GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.eclipsePush, push)); // constant for now...
 		}
 		GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.horizonMap, 4));
+
+		// MMtodo: what if we get here - textured hips style ...
 	}
 
 	// Apply a rotation otherwise the hips surveys don't get rendered at the
@@ -5684,7 +5860,7 @@ bool Planet::drawObjModel(const StelPainterLight& light, StelPainter *painter, c
 {
 	Q_UNUSED(screenRd) //screen size unused for now, use it for LOD or something?
 
-	if(isMoon) return drawMoon(light, *painter);
+	if(isMoon) return drawMoon(light, *painter, screenRd);
 
 	//make sure the OBJ is loaded, or start loading it
 	if(!ensureObjLoaded())

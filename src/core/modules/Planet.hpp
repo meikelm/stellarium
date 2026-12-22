@@ -68,7 +68,28 @@ struct Moon3DModel
 {
 	QVector<float> vertexArr;
 	QVector<uint32_t> indexArr;
+	QVector<uint> lastIdxEachTile;
+	uint lastIdxFrontside;                 // can help cutting short rendering to only front side of moon
 	bool attemptedToLoad = false;
+
+	bool attemptedToLoadTiles = false;
+#define MOON_MAX_TILES 2
+#define MOON_TOTAL_TILES (MOON_MAX_TILES*MOON_MAX_TILES)
+#if MOON_MAX_TILES == 2
+	const float tileBdyWE[MOON_MAX_TILES+1] = {-64, 0, 64};   // high res tile boundaries in degrees, units that work for _my_ brain
+	const float tileBdyNS[MOON_MAX_TILES+1] = {64, 0, -64};   // this defines the entire tiling scheme partitioning
+#elif MOON_MAX_TILES == 4
+	const float tileBdyWE[MOON_MAX_TILES + 1] = { -64, -28, 0, 28, 64 };
+	const float tileBdyNS[MOON_MAX_TILES + 1] = { 64, 28, 0, -28, -64 };
+#elif MOON_MAX_TILES == 8
+	const float tileBdyWE[MOON_MAX_TILES + 1] = { -64, -48, -28, -14, 0, 14, 28, 64 };
+	const float tileBdyNS[MOON_MAX_TILES + 1] = { 64, 48, 28, 14, 0, -28, -14, -48, -64 };
+#else
+	#error unsupported number of tiles
+#endif
+	StelTextureSP tiledNormals[MOON_TOTAL_TILES];
+	StelTextureSP tiledAlbedos[MOON_TOTAL_TILES];
+	StelTextureSP tiledHorizons[MOON_TOTAL_TILES];
 };
 
 // Class to manage rings for planets like Saturn
@@ -791,7 +812,7 @@ protected:
 	void drawSphere(const StelPainterLight& light, StelPainter* painter, float screenRd, bool drawOnlyRing=false);
 
 	//! Draw the Moon
-	bool drawMoon(const StelPainterLight& light, StelPainter& painter);
+	bool drawMoon(const StelPainterLight& light, StelPainter& painter, const float screenRd);
 
 	//! Draw the Hips survey.
 	void drawSurvey(const StelPainterLight& light, StelCore* core, StelPainter* painter);
@@ -966,6 +987,10 @@ private:
 		int hasNormalMap;
 		int hasHorizonMap;
 		int texCoordsFromFragment;
+		float texWest;              // UV coordinates will be mapped onto this geographics extent
+		float texEast;
+		float texSouth;
+		float texNorth;
 
 		// Rings-specific variables
 		int isRing;
