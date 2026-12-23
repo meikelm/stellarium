@@ -5454,13 +5454,13 @@ void Planet::drawSphere(const StelPainterLight& light, StelPainter* painter, flo
 			GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.earthShadow, 3));
 			const auto push = computeEclipsePush();
 			GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.eclipsePush, push)); // constant for now...
-			GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.texWest, GLfloat(-180)));
-			GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.texEast, GLfloat(180)));
-			GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.texSouth, GLfloat(-90)));
-			GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.texNorth, GLfloat(90)));
 		}
 		GL(horizonMap->bind(4));
 		GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.horizonMap, 4));
+		GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.texWest, GLfloat(-180)));
+		GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.texEast, GLfloat(180)));
+		GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.texSouth, GLfloat(-90)));
+		GL(sphereMoonShaderProgram->setUniformValue(sphereMoonShaderVars.texNorth, GLfloat(90)));
 	}
 
 	if (englishName==L1S("Mars"))
