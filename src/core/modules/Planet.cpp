@@ -311,7 +311,10 @@ Planet::Planet(const QString& englishName,
 		if (!normalMapFile.isEmpty())
 		{
 			const auto params = StelTexture::Params().enableMipmapGen().setWrapMode(GL_REPEAT).useLinearSRGB();
-			normalMap = texMan.createTextureThread(normalMapFile, params, false);
+			if (texMapName.contains("moon"))
+				normalMap = texMan.createTextureThread(normalMapFile, StelTexture::Params().enableMipmapGen().setWrapMode(GL_REPEAT).useLinearSRGB(), false);
+			else
+				normalMap = texMan.createTextureThread(normalMapFile, params, false);
 			normalMapFileOrig = normalMapFile;
 		}
 	}
@@ -4434,12 +4437,26 @@ void Planet::deinitFBO()
 	shadowInitialized = false;
 }
 
+inline int swizzleIdx(const int x, const int y)
+{
+	//	shuffling of the coordinates aka binary interleaving
+	//      0  1   4  5
+	//      2  3   6  7
+	//      8  9  12 13
+	//     10 11  14 15
+	//
+	return (x & 0x01) | ((x & 0x02) << 1) | ((x & 0x04) << 2) | ((x & 0x08) << 3) | ((x & 0x10) << 4) |
+	   	((y & 0x01) << 1) | ((y & 0x02) << 2) | ((y & 0x04) << 3) | ((y & 0x08) << 4) | ((y & 0x10) << 5);
+}
+
+
+
 void copySortIdx(Moon3DModel& model, uint16_t* const vertData, uint32_t* const idxData, size_t idxCount)
 {
 	// bucket indices by location w.r.t. texture tiles, so only the part of the moon covered by a given texture/tile 
 	// can be rendered, if desired
 
-	std::vector<int> idxBuckets[MOON_TOTAL_TILES];
+	std::vector<int> idxBuckets[1<<(MOON_MAX_ZL*2)];
 	QVector<int> perimeter;
 	QVector<int> farside; // Allows to not even draw the far side at all. GPUs cull fast, but come free  here
 
@@ -4455,24 +4472,23 @@ void copySortIdx(Moon3DModel& model, uint16_t* const vertData, uint32_t* const i
 		int ctrP = (int) vertData[3 * vert1 + 2] + vertData[3 * vert2 + 2] + vertData[3 * vert3 + 2];
 		float ctrLat = 180.0 * ctrT / 3.0 / vTypeMax - 90.0;
 		float ctrLon = 360.0 * ctrP / 3.0 / vTypeMax - 90.0;    // match vertex vs. uv tex coord relation in fragment shader ...
-		if (ctrLon > 180.0) ctrLon -=180.0;
+		if (ctrLon > 180.0) ctrLon -=360.0;
 
 		bool sortedToBucket = false;
 		if (ctrLon > model.tileBdyWE[0] && ctrLat < model.tileBdyNS[0])
 		{
-			for (int y = 0; y < MOON_MAX_TILES; y++)
+			for (int y = 0; y < 1<<MOON_MAX_ZL; y++)
 				if (!sortedToBucket && ctrLat > model.tileBdyNS[y + 1])
-					for (int x = 0; x < MOON_MAX_TILES; x++)
+					for (int x = 0; x < 1<<MOON_MAX_ZL; x++)
 						if (ctrLon < model.tileBdyWE[x + 1])
 						{
-							int t = x + y * MOON_MAX_TILES; // MMtodo when expanding to higher ZL maintain tile ordering scheme
-							idxBuckets[t].push_back(
-								vert1); // that keeps indices for lower ZL tiles in subsequent locations like
-							idxBuckets[t].push_back(vert2); //      0  1   4  5
-							idxBuckets[t].push_back(vert3); //      2  3   6  7
-							sortedToBucket = true;          //      8  9  12 13
-							break;                          //     10 11  14 15
-						} // so a lower ZL tile (e.g. tiles 4-7) can be rendered a single draw call
+							int t = swizzleIdx(x,  y);
+							idxBuckets[t].push_back(vert1);
+							idxBuckets[t].push_back(vert2);
+							idxBuckets[t].push_back(vert3);
+							sortedToBucket = true;
+							break;
+						}
 		}
 		if (!sortedToBucket)
 		{
@@ -4492,7 +4508,7 @@ void copySortIdx(Moon3DModel& model, uint16_t* const vertData, uint32_t* const i
 	}
 
 	model.indexArr.clear();
-	for (int i = 0; i < MOON_TOTAL_TILES; i++)
+	for (int i = 0; i < 1<<(2*MOON_MAX_ZL); i++)
 	{
 		for (auto n : idxBuckets[i])
 			model.indexArr.push_back(n);
@@ -5110,7 +5126,6 @@ bool Planet::drawMoon(const StelPainterLight& light, StelPainter& painter, const
 {
 	if(shaderError) return false;
 	if (screenRd < 100.0) return false;        // avoids loading all this 3D stuff until zoomed in some
-//	qDebug() << "screenRd" << screenRd;
 
 	if (!horizonMap || !horizonMap->canBind()) return false;
 	if (!normalMap || !normalMap->canBind()) return false;
@@ -5122,31 +5137,69 @@ bool Planet::drawMoon(const StelPainterLight& light, StelPainter& painter, const
 		if(!sMoon(model, equatorialRadius, oneMinusOblateness))
 			return false;
 	}
-	if(screenRd > 500.0 && !model.attemptedToLoadTiles)
+
+	int maxZL = 0;
+	float moonSize = screenRd / 500.0;
+	while (moonSize > 1.0 && maxZL < MOON_MAX_ZL)
 	{
-		model.attemptedToLoadTiles = true;
+		maxZL += 1;
+		moonSize /= 2.0;
+	}
+
+	if(maxZL > model.attemptedToLoadZL)
+	{
 		auto& texMan = StelApp::getInstance().getTextureManager();
 		int texLoadOK = 0;
-		for (int i = 0; i < MOON_TOTAL_TILES; i++)
+		for (int z = model.attemptedToLoadZL + 1; z <= maxZL; z++)
 		{
-			// MMtodo: use proper TMS naming scheme, use lazy loading
-			// MMtodo: figure out why GL_CLAMP_TO_EDGE won't work - look at fragment shader texCord generation
- 			QString texPath = "textures/moon_tiles/tile" + QString::number(i);
-			QString albedoMapFile = StelFileMgr::findFile(texPath+"alb.jpg", StelFileMgr::File);
-			if (!albedoMapFile.isEmpty())
-				if(model.tiledAlbedos[i] = texMan.createTextureThread(albedoMapFile, StelTexture::Params().setWrapMode(GL_CLAMP_TO_EDGE), false))
-					texLoadOK++;
-			// MMtodo: support loading tiles with only albedo - most imagery has baked in shadows
-			QString normalMapFile = StelFileMgr::findFile(texPath + "nml.png", StelFileMgr::File);
-			if (!normalMapFile.isEmpty())
-				if (model.tiledNormals[i] = texMan.createTextureThread(normalMapFile, StelTexture::Params().setWrapMode(GL_CLAMP_TO_EDGE).useLinearSRGB(), false))
-					texLoadOK++;
-			QString horizonMapFile = StelFileMgr::findFile(texPath+"hor.png", StelFileMgr::File);
-			if (!horizonMapFile.isEmpty())
-				if(model.tiledHorizons[i] = texMan.createTextureThread(horizonMapFile, StelTexture::Params().setWrapMode(GL_CLAMP_TO_EDGE).useLinearSRGB(), false))
-			texLoadOK++;
+			for (int x = 0; x < 1 << z; x++)
+				for (int y = 0; y < 1<<z; y++)
+				{
+					int i = swizzleIdx(x, y);
+
+					QString texPath = "textures/moon_tiles/" + QString::number(z) + "/" + QString::number(x) + "/" + QString::number(y);
+
+					QString albedoMapFile = StelFileMgr::findFile(texPath + "alb.jpg", StelFileMgr::File);
+					if (albedoMapFile.isEmpty())
+						albedoMapFile = StelFileMgr::findFile(texPath + "alb.webp", StelFileMgr::File);
+					if (albedoMapFile.isEmpty())
+						albedoMapFile = StelFileMgr::findFile(texPath + "alb.png", StelFileMgr::File);
+					if (albedoMapFile.isEmpty())
+						continue;
+					if (model.tiledAlbedos[z-1][i] = texMan.createTextureThread(albedoMapFile, StelTexture::Params().setWrapMode(GL_CLAMP_TO_EDGE), false))
+						texLoadOK++;
+					else
+						continue;
+
+					auto para = StelTexture::Params().setWrapMode(GL_CLAMP_TO_EDGE).useLinearSRGB();
+
+					QString normalMapFile = StelFileMgr::findFile(texPath + "nml.webp", StelFileMgr::File);
+					if (normalMapFile.isEmpty())
+						normalMapFile = StelFileMgr::findFile(texPath + "nml.png", StelFileMgr::File);
+					if (!normalMapFile.isEmpty() && (model.tiledNormals[z-1][i] = texMan.createTextureThread(normalMapFile, para, false)))
+							texLoadOK++;
+					else
+					{
+						QImage onePixel(1, 1, QImage::Format_RGB888);   // support 'regular image' tiles w/o normals/horizons, these have lighting baked in
+						onePixel.setPixel(0, 0, qRgb(128, 128, 255));
+						model.tiledNormals[z-1][i] = texMan.createTexture(onePixel, para);
+					}
+
+					QString horizonMapFile = StelFileMgr::findFile(texPath + "hor.webp", StelFileMgr::File);
+					if (horizonMapFile.isEmpty())
+						horizonMapFile = StelFileMgr::findFile(texPath + "hor.png", StelFileMgr::File);
+					if (!horizonMapFile.isEmpty() && (model.tiledHorizons[z-1][i] = texMan.createTextureThread( horizonMapFile, para, false)))
+							texLoadOK++;
+					else
+					{
+						QImage onePixel(1, 1, QImage::Format_RGBA8888);
+						onePixel.setPixel(0, 0, qRgba(0, 0, 0, 0));
+						model.tiledHorizons[z-1][i] = texMan.createTexture(onePixel, para);
+					}
+				}
 		}
-		qDebug() << "Loaded" << texLoadOK << "of" << 3*MOON_TOTAL_TILES << "tiled moon textures";
+		qDebug() << "The Moon: loading ZL" << model.attemptedToLoadZL+1 << " to ZL " << maxZL << " a total of " << texLoadOK << "moon texture tiles";
+		model.attemptedToLoadZL = maxZL;
 	}
 	if(model.vertexArr.isEmpty()) return false;
 
@@ -5265,45 +5318,62 @@ bool Planet::drawMoon(const StelPainterLight& light, StelPainter& painter, const
 
 	bindMoonVAO();
 
-	QVector<int> skippedTiles;
-#if 0
-	// cycle through tile structure at ZL0 and finally show high ZL tiles, if loaded
-	int i = time(NULL) % (MOON_TOTAL_TILES+3);
-	if (i < MOON_TOTAL_TILES+1)
-		for(int t = 0; t < std::min(i,MOON_TOTAL_TILES); skippedTiles.push_back(t++));
-	else
-#elif 0
-	// blink ZL0 / ZLmax
-	if (time(NULL) % 2)
-		for (int t = 0; t < MOON_TOTAL_TILES; skippedTiles.push_back(t++));
-	else
-#endif
-	if(screenRd > 500.0)
-		for (int y = 0; y < MOON_MAX_TILES; y++)
-			for (int x = 0; x < MOON_MAX_TILES; x++)
-			{
-				int i = x + y * MOON_MAX_TILES;
-				if (!model.tiledHorizons[i] || !model.tiledHorizons[i]->bind(horizonTexUnit))
+	std::vector<int> skippedTiles;
+	if(maxZL > 0)
+		for(int z = maxZL; z > 0; z--)
+		{
+			const int zPow2 = 1<<(MOON_MAX_ZL-z);
+			for (int y = 0; y < 1<<z; y++)
+				for (int x = 0; x < 1<<z; x++)
 				{
-					skippedTiles.push_back(i); continue;
-				}
-				if (!model.tiledNormals[i] || !model.tiledNormals[i]->bind(normalTexUnit))
-				{
-					skippedTiles.push_back(i); continue;
-				}
-				if (!model.tiledAlbedos[i] || !model.tiledAlbedos[i]->bind(colorTexUnit))
-				{
-					skippedTiles.push_back(i); continue;
-				}
-				GL(moonShaderProgram->setUniformValue(moonShaderVars.texWest, GLfloat(model.tileBdyWE[x])));
-				GL(moonShaderProgram->setUniformValue(moonShaderVars.texEast, GLfloat(model.tileBdyWE[x+1])));
-				GL(moonShaderProgram->setUniformValue(moonShaderVars.texNorth, GLfloat(model.tileBdyNS[y])));
-				GL(moonShaderProgram->setUniformValue(moonShaderVars.texSouth, GLfloat(model.tileBdyNS[y+1])));
+					const int i = swizzleIdx(x, y);
 
-				auto first_idx = i>0 ? model.lastIdxEachTile[i-1] : 0;
-				auto last_idx = model.lastIdxEachTile[i];
-				GL(gl->glDrawElements(GL_TRIANGLES, last_idx - first_idx, GL_UNSIGNED_INT, (void*) (indicesOffset + 4*first_idx)));
-			}
+					if (!model.tiledHorizons[z-1][i] || !model.tiledHorizons[z-1][i]->bind(horizonTexUnit))
+					{
+						if (z == maxZL) skippedTiles.push_back(i);
+						continue;
+					}
+					if (!model.tiledNormals[z-1][i] || !model.tiledNormals[z-1][i]->bind(normalTexUnit))
+					{
+						if (z == maxZL) skippedTiles.push_back(i);
+						continue;
+					}
+					if (!model.tiledAlbedos[z-1][i] || !model.tiledAlbedos[z-1][i]->bind(colorTexUnit))
+					{
+						if (z == maxZL) skippedTiles.push_back(i);
+						continue;
+					}
+					GL(moonShaderProgram->setUniformValue(moonShaderVars.texWest, GLfloat(model.tileBdyWE[zPow2 * x])));
+					GL(moonShaderProgram->setUniformValue(moonShaderVars.texEast, GLfloat(model.tileBdyWE[zPow2 * (x+1)])));
+					GL(moonShaderProgram->setUniformValue(moonShaderVars.texNorth, GLfloat(model.tileBdyNS[zPow2 * y])));
+					GL(moonShaderProgram->setUniformValue(moonShaderVars.texSouth, GLfloat(model.tileBdyNS[zPow2 * (y+1)])));
+
+					if (z < maxZL)
+					{
+						std::vector<int> stillSkippedTiles;
+						const int sMult = 1 << (2 * (MOON_MAX_ZL - maxZL));
+						for (auto s : skippedTiles)
+						{
+							if( i == s >> (2 * (maxZL - z)))        // is that missing tile a subtile of the current rendering one ?
+							{
+								auto first_idx = s>0 ? model.lastIdxEachTile[sMult * s - 1] : 0;
+								auto last_idx = model.lastIdxEachTile[sMult * (s+1) - 1];
+								GL(gl->glDrawElements(GL_TRIANGLES, last_idx - first_idx, GL_UNSIGNED_INT, (void*)(indicesOffset + 4 * first_idx)));
+							}
+							else
+								stillSkippedTiles.push_back(s);
+						}
+						skippedTiles = stillSkippedTiles;
+					}
+					else
+					{
+						const int zMult = 1 << (2*(MOON_MAX_ZL - z));
+						auto first_idx = i>0 ? model.lastIdxEachTile[zMult * i - 1] : 0;
+						auto last_idx = model.lastIdxEachTile[zMult * (i+1) -1];
+						GL(gl->glDrawElements(GL_TRIANGLES, last_idx - first_idx, GL_UNSIGNED_INT, (void*) (indicesOffset + 4*first_idx)));
+					}
+				}
+		}
 	horizonMap->bind(horizonTexUnit);
 	normalMap->bind(normalTexUnit);
 	texMap->bind(colorTexUnit);
@@ -5312,12 +5382,14 @@ bool Planet::drawMoon(const StelPainterLight& light, StelPainter& painter, const
 	GL(moonShaderProgram->setUniformValue(moonShaderVars.texNorth, GLfloat(90)));
 	GL(moonShaderProgram->setUniformValue(moonShaderVars.texSouth, GLfloat(-90)));
 
-	if (screenRd > 500.0)
+	
+	if (maxZL > 0)
 	{
-		for (auto i : skippedTiles)  // render whats missing at ZL0 resolution
+		int sMult = (1 << (2 * (MOON_MAX_ZL - maxZL)));
+		for (auto s : skippedTiles)  // render what's still missing at ZL0 resolution
 		{
-			auto first_idx = i>0 ? model.lastIdxEachTile[i -1] : 0;
-			auto last_idx = model.lastIdxEachTile[i];
+			auto first_idx = s>0 ? model.lastIdxEachTile[sMult * s - 1] : 0;
+			auto last_idx = model.lastIdxEachTile[sMult * (s+1) -1];
 			GL(gl->glDrawElements(GL_TRIANGLES, last_idx - first_idx, GL_UNSIGNED_INT, (void*)(indicesOffset + 4*first_idx)));
 		}
 		// plus everything not covered by ZL>0 tiles at all, but not backside

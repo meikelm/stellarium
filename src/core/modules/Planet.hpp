@@ -69,27 +69,28 @@ struct Moon3DModel
 	QVector<float> vertexArr;
 	QVector<uint32_t> indexArr;
 	QVector<uint> lastIdxEachTile;
-	uint lastIdxFrontside;                 // can help cutting short rendering to only front side of moon
+	uint lastIdxFrontside;                 // helps cutting short rendering to only front side
 	bool attemptedToLoad = false;
-
-	bool attemptedToLoadTiles = false;
-#define MOON_MAX_TILES 2
-#define MOON_TOTAL_TILES (MOON_MAX_TILES*MOON_MAX_TILES)
-#if MOON_MAX_TILES == 2
-	const float tileBdyWE[MOON_MAX_TILES+1] = {-64, 0, 64};   // high res tile boundaries in degrees, units that work for _my_ brain
-	const float tileBdyNS[MOON_MAX_TILES+1] = {64, 0, -64};   // this defines the entire tiling scheme partitioning
-#elif MOON_MAX_TILES == 4
-	const float tileBdyWE[MOON_MAX_TILES + 1] = { -64, -28, 0, 28, 64 };
-	const float tileBdyNS[MOON_MAX_TILES + 1] = { 64, 28, 0, -28, -64 };
-#elif MOON_MAX_TILES == 8
-	const float tileBdyWE[MOON_MAX_TILES + 1] = { -64, -48, -28, -14, 0, 14, 28, 64 };
-	const float tileBdyNS[MOON_MAX_TILES + 1] = { 64, 48, 28, 14, 0, -28, -14, -48, -64 };
+	int attemptedToLoadZL = 0;
+#define MOON_MAX_ZL 3
+#if MOON_MAX_ZL == 1
+	#define MOON_TOTAL_TILES 4
+	const float tileBdyWE[(1<<MOON_MAX_ZL) + 1] = {-80, 0,  80};   // high res tile boundaries in degrees
+	const float tileBdyNS[(1<<MOON_MAX_ZL) + 1] = { 70, 0, -70};   // defines the entire tile partitioning
+#elif MOON_MAX_ZL == 2
+	#define MOON_TOTAL_TILES (4+16)
+	const float tileBdyWE[(1<<MOON_MAX_ZL) + 1] = { -80, -40, 0,  40,  80 };
+	const float tileBdyNS[(1<<MOON_MAX_ZL) + 1] = {  70,  35, 0, -35, -70 };
+#elif MOON_MAX_ZL == 3
+	#define MOON_TOTAL_TILES (4+16+64)
+	const float tileBdyWE[(1<<MOON_MAX_ZL) + 1] = { -80, -60, -40, -20, 0,  20,  40,  60,  80 };
+	const float tileBdyNS[(1<<MOON_MAX_ZL) + 1] = {  70,  42.5,  35,  17.5, 0, -17.5, -35, -42.5, -70 };
 #else
 	#error unsupported number of tiles
 #endif
-	StelTextureSP tiledNormals[MOON_TOTAL_TILES];
-	StelTextureSP tiledAlbedos[MOON_TOTAL_TILES];
-	StelTextureSP tiledHorizons[MOON_TOTAL_TILES];
+	StelTextureSP tiledNormals[MOON_MAX_ZL][1<<(2*MOON_MAX_ZL)];
+	StelTextureSP tiledAlbedos[MOON_MAX_ZL][1<<(2*MOON_MAX_ZL)];
+	StelTextureSP tiledHorizons[MOON_MAX_ZL][1<<(2*MOON_MAX_ZL)];
 };
 
 // Class to manage rings for planets like Saturn
