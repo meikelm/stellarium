@@ -5322,11 +5322,13 @@ bool Planet::drawMoon(const StelPainterLight& light, StelPainter& painter, const
 	if(maxZL > 0)
 		for(int z = maxZL; z > 0; z--)
 		{
-			const int zPow2 = 1<<(MOON_MAX_ZL-z);
 			for (int y = 0; y < 1<<z; y++)
 				for (int x = 0; x < 1<<z; x++)
 				{
 					const int i = swizzleIdx(x, y);
+
+					// MMtodo: avoid having to bind and set uniforms if z < maxZL and we have noting to reder for this tile
+					// possivbly by iterating over Idx rather than x/y
 
 					if (!model.tiledHorizons[z-1][i] || !model.tiledHorizons[z-1][i]->bind(horizonTexUnit))
 					{
@@ -5343,6 +5345,8 @@ bool Planet::drawMoon(const StelPainterLight& light, StelPainter& painter, const
 						if (z == maxZL) skippedTiles.push_back(i);
 						continue;
 					}
+
+					const int zPow2 = 1 << (MOON_MAX_ZL - z);
 					GL(moonShaderProgram->setUniformValue(moonShaderVars.texWest, GLfloat(model.tileBdyWE[zPow2 * x])));
 					GL(moonShaderProgram->setUniformValue(moonShaderVars.texEast, GLfloat(model.tileBdyWE[zPow2 * (x+1)])));
 					GL(moonShaderProgram->setUniformValue(moonShaderVars.texNorth, GLfloat(model.tileBdyNS[zPow2 * y])));
@@ -5351,11 +5355,11 @@ bool Planet::drawMoon(const StelPainterLight& light, StelPainter& painter, const
 					if (z < maxZL)
 					{
 						std::vector<int> stillSkippedTiles;
-						const int sMult = 1 << (2 * (MOON_MAX_ZL - maxZL));
 						for (auto s : skippedTiles)
 						{
 							if( i == s >> (2 * (maxZL - z)))        // is that missing tile a subtile of the current rendering one ?
 							{
+								const int sMult = 1 << (2 * (MOON_MAX_ZL - maxZL));
 								auto first_idx = s>0 ? model.lastIdxEachTile[sMult * s - 1] : 0;
 								auto last_idx = model.lastIdxEachTile[sMult * (s+1) - 1];
 								GL(gl->glDrawElements(GL_TRIANGLES, last_idx - first_idx, GL_UNSIGNED_INT, (void*)(indicesOffset + 4 * first_idx)));

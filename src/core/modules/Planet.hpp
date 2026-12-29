@@ -84,7 +84,7 @@ struct Moon3DModel
 #elif MOON_MAX_ZL == 3
 	#define MOON_TOTAL_TILES (4+16+64)
 	const float tileBdyWE[(1<<MOON_MAX_ZL) + 1] = { -80, -60, -40, -20, 0,  20,  40,  60,  80 };
-	const float tileBdyNS[(1<<MOON_MAX_ZL) + 1] = {  70,  42.5,  35,  17.5, 0, -17.5, -35, -42.5, -70 };
+	const float tileBdyNS[(1<<MOON_MAX_ZL) + 1] = {  70,  52.5,  35,  17.5, 0, -17.5, -35, -52.5, -70 };
 #else
 	#error unsupported number of tiles
 #endif

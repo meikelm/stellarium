@@ -305,12 +305,9 @@ void main()
     mediump vec2 texDx = vec2(0), texDy = vec2(0);
     if(texCoordsFromFragment)
     {
-        // uv mapping configurable to support texture tiling schemes
-        mediump float x = 360./(texEast-texWest)  * atan(normalZ.x, -normalZ.y)/(2.0*M_PI)+0.5+(texEast+texWest)/2./(texEast-texWest);
-        mediump float y = 180./(texNorth-texSouth) * asin(normalize(normalZ).z)/M_PI      +0.5+(texNorth+texSouth)/2./(texNorth-texSouth);
-        if (x >= 1.) x -= 1.; if (x < 0.) x += 1.;     // tiled textures use edge clamping, so wrap tex coords
-        if (y >= 1.) y -= 1.; if (y < 0.) y += 1.;
-        moonTexCoord = vec2(x,y);
+        // scale uv mapping configurable to support texture tiling schemes
+        moonTexCoord = vec2(360./(texEast-texWest)   * (atan(normalZ.x, -normalZ.y)/(2.0*M_PI) - (texEast+texWest)/2./360.) + 0.5,
+                            180./(texNorth-texSouth) * (asin(normalize(normalZ).z)/M_PI      - (texNorth+texSouth)/2./180.) + 0.5);
 
 #ifdef textureGrad_SUPPORTED
         // The usual automatic computation of derivatives of texture coordinates
